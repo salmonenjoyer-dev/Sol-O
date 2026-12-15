@@ -6,9 +6,9 @@
 
 Automates customer inquiries: **researcher → writer → checker → logger → notifier** (Tavily search, SQLite audit log, Telegram delivery).
 
-![Sol-O console with a completed run's planets aligned](docs/images/web-ui.webp)
+![Sol-O console in dark theme showing a completed run, with the task bar on top, the runs list on the left, and a run header reading State Complete, Elapsed, and Steps 5/5](docs/images/web-ui.webp)
 
-*A completed run: each step is a planet that appears when the Sun calls it, the roster gives every step — plan, system, and revision — its own row with status and progress, the activity feed streams timestamped backend events in each agent's colour, and the planets align around the Sun; the result opens in the left rail.*
+*A completed run in dark theme: the task bar sits on top, the runs list is on the left, and the run header shows State Complete, Elapsed, and Steps 5/5. In the orbit band a beam of light sweeps from the glowing Sun through five textured planets lined up on their own rings, each flashing, with Steps and Activity below.*
 
 What the console is for and how it should read is in [PRODUCT.md](PRODUCT.md); its tokens, type, layout and motion are in [DESIGN.md](DESIGN.md). Terms are in [GLOSSARY.md](GLOSSARY.md).
 

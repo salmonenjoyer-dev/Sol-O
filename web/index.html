@@ -725,9 +725,12 @@ const state = {
   plans: [],                 // [{step, agent}]
   planets: new Map(),        // "step:agent" -> planet
   ordered: [],               // planets sorted back to front
-  alignPhase: null,          // travel | glow | static
+  alignPhase: null,          // gather | sweep | fade | static
   alignStart: 0,
   alignAngle: 0,
+  alignLastFlared: false,
+  driftRampStart: null,
+  flares: [],
   pending: null,             // {id, runId, preview}
   extraPlanets: 0,
   log: [],
@@ -1237,7 +1240,9 @@ function renderOrbitCaption() {
 
 function renderOrbitLegend() {
   const { rows } = rosterOf(state.records);
-  if (!isTerminalState(state.sun) || !rows.length) {
+  const sweeping = state.alignPhase === "gather" || state.alignPhase === "sweep" ||
+    state.alignPhase === "fade";
+  if (!isTerminalState(state.sun) || !rows.length || sweeping) {
     if (!orbitLegend.hidden || orbitLegend.childElementCount) {
       orbitLegend.hidden = true;
       orbitLegend.textContent = "";
@@ -1805,6 +1810,9 @@ function resetScene() {
   state.alignPhase = null;
   state.alignStart = 0;
   state.alignAngle = 0;
+  state.alignLastFlared = false;
+  state.driftRampStart = null;
+  state.flares = [];
   state.pending = null;
   state.extraPlanets = 0;
   state.detailData = null;
@@ -1853,6 +1861,21 @@ function planetFor(step, agent, placeholder) {
     py: 0,
     r: style.size,
     scale: 1,
+    orbitSpeed: 0,
+    spin: (hashString(`${agent}|${step}`) / 4294967296) * TAU,
+    spinFactor: 1,
+    spinVel: 0,
+    alignFrom: 0,
+    alignTarget: 0,
+    alignDelay: 0,
+    gatherVel: 0,
+    gatherActive: false,
+    gatherSettled: false,
+    hit: false,
+    hitAt: 0,
+    flash: 0,
+    swell: 0,
+    alignGlow: 0,
   };
   state.planets.set(key, planet);
   return planet;
@@ -1909,6 +1932,7 @@ function applyEvent(record) {
       if (plannerEvent) break;
       const planet = planetFor(data.step, data.agent, false);
       planet.placeholder = false;
+      spawnFlare(planet);
       setState("orchestrating", `${data.agent} called`);
       break;
     }
@@ -1920,6 +1944,7 @@ function applyEvent(record) {
       const planet = planetFor(data.step, data.agent, false);
       planet.working = true;
       planet.calls = Math.max(planet.calls, data.call || 1);
+      spawnFlare(planet);
       setState("orchestrating",
         `${data.agent} working${planet.calls > 1 ? `, call ${planet.calls}` : ""}`);
       break;
@@ -2127,26 +2152,48 @@ function startAlignment() {
   const planets = [...state.planets.values()];
   const angle = chooseAlignAngle();
   state.alignAngle = angle;
+  state.alignLastFlared = false;
+  state.driftRampStart = null;
   if (reduceMotion) {
     // Snap straight to the aligned positions with a static glow; the legend replaces labels.
     for (const planet of planets) {
       planet.angle = angle;
       planet.alignGlow = 1;
       planet.alignFrom = 0;
-      planet.alignDelta = 0;
+      planet.alignTarget = angle;
+      planet.orbitSpeed = 0;
+      planet.gatherVel = 0;
+      planet.spinFactor = 0;
+      planet.spinVel = 0;
+      planet.flash = 0;
+      planet.swell = 0;
+      planet.hit = false;
+      planet.hitAt = 0;
     }
     state.alignPhase = "static";
     state.alignStart = 0;
     requestFrame();
     return;
   }
-  for (const planet of planets) {
+  planets.sort((a, b) => (a.orbitIndex - b.orbitIndex) || (a.step - b.step));
+  planets.forEach((planet, index) => {
+    const delta = shortestAngleDelta(planet.angle, angle);
     planet.alignFrom = planet.angle;
-    planet.alignDelta = shortestAngleDelta(planet.angle, angle);
+    planet.alignTarget = planet.angle + delta;
+    planet.alignDelay = index * ALIGN_STAGGER_MS;
+    planet.gatherVel = 0;
+    planet.gatherActive = false;
+    planet.gatherSettled = false;
     planet.alignGlow = 0;
-  }
-  state.alignPhase = "travel";
+    planet.flash = 0;
+    planet.swell = 0;
+    planet.hit = false;
+    planet.hitAt = 0;
+    planet.orbitSpeed = 0;
+  });
+  state.alignPhase = "gather";
   state.alignStart = performance.now();
+  renderOrbitLegend();
   requestFrame();
 }
 
@@ -2475,11 +2522,30 @@ const ALIGN_GLOW_STROKE = 1.4;
 const ALIGN_MAX_AGENT_SIZE = 13;   // researcher; the largest planet
 const ALIGN_DEPTH_SCALE = 0.94;    // depth scale at the right-hand major-axis end
 const ALIGN_SEARCH_LIMIT = (10 * Math.PI) / 180;
-const ALIGN_TRAVEL_MS = 1600;
-const ALIGN_GLOW_MS = 2600;
+const ALIGN_STAGGER_MS = 150;
+const ALIGN_SPRING_OMEGA = 3;
+const ALIGN_SWEEP_MS = 900;
+const ALIGN_FADE_MS = 900;
+const ALIGN_FLASH_MS = 750;
+const ALIGN_DRIFT_DISSOLVE_MS = 60000;
+const SUN_FLARE_MS = 700;
+const SUN_BOIL_MS = 6000;
+const SUN_BREATH_FAST_MS = 4000;
+const SUN_BREATH_SLOW_MS = 7000;
+const IDLE_ORBIT_MS = 90000;
+const WORK_ANGLE_SPEED = 0.16;     // rad/s, matches the old working speed
+const SPEED_SMOOTH_TAU = 0.18;     // ~600 ms speed blend
+const SPIN_SPRING_OMEGA = 9;       // ~500 ms spin ease to zero
 const ORBIT_THEME = "dark";        // the orbit band is a night panel in both themes
 const LABEL_MARGIN = 8;
 const PLANET_TEXTURE_PAD = 1.55;
+const SPIN_SECONDS = {
+  researcher: 9,
+  writer: 7,
+  checker: 11,
+  logger: 13,
+  notifier: 8,
+};
 const UI_FONT = 'Karla, "Segoe UI", system-ui, sans-serif';
 const MONO_FONT = '"IBM Plex Mono", ui-monospace, monospace';
 
@@ -2487,16 +2553,102 @@ const sunTextureCache = new Map();
 const planetTextureCache = new Map();
 const parsedColourCache = new Map();
 
-function runIsLive() {
-  return state.mode === "live" && state.startedAt != null && state.sun !== "idle" &&
-    !isTerminalState(state.sun);
-}
-
 function shortestAngleDelta(from, to) {
   let delta = (to - from) % TAU;
   if (delta > Math.PI) delta -= TAU;
   if (delta < -Math.PI) delta += TAU;
   return delta;
+}
+
+function springStep(current, velocity, target, omega, dt) {
+  if (dt <= 0) return { x: current, v: velocity };
+  const a = current - target;
+  const b = velocity + omega * a;
+  const e = Math.exp(-omega * dt);
+  const offset = a + b * dt;
+  return { x: target + offset * e, v: (b - omega * offset) * e };
+}
+
+function easeOutCubic(t) {
+  return 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+}
+
+function spinSecondsFor(agent) {
+  if (SPIN_SECONDS[agent]) return SPIN_SECONDS[agent];
+  return 6 + (hashString(String(agent == null ? "" : agent)) % 8000) / 1000;
+}
+
+function spinSpeedFor(agent) {
+  return TAU / spinSecondsFor(agent);
+}
+
+function driftFactor(now) {
+  if (state.driftRampStart == null) return 1;
+  const t = clamp((now - state.driftRampStart) / ALIGN_DRIFT_DISSOLVE_MS, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function idleAngularSpeed(rx, rings, geo) {
+  const inner = orbitRx(0, rings) || geo.innerRx;
+  return (TAU / (IDLE_ORBIT_MS / 1000)) * Math.pow(inner / Math.max(1, rx), 1.5);
+}
+
+function spawnFlare(target, now) {
+  if (reduceMotion || !target) return;
+  const at = now == null ? performance.now() : now;
+  state.flares = state.flares.filter((flare) => {
+    const age = at - flare.start;
+    return age >= 0 && age < SUN_FLARE_MS;
+  });
+  if (state.flares.length > 12) state.flares.shift();
+  state.flares.push({ start: at, target });
+}
+
+function activeFlareBoost(now) {
+  let boost = 0;
+  for (const flare of state.flares) {
+    const age = now - flare.start;
+    if (age < 0 || age >= SUN_FLARE_MS) continue;
+    boost += Math.sin((Math.PI * age) / SUN_FLARE_MS);
+  }
+  return Math.min(1.8, boost);
+}
+
+function updatePlanetFlash(planet, now) {
+  if (!planet.hit || !planet.hitAt) {
+    planet.flash = 0;
+    planet.swell = 0;
+    return;
+  }
+  const age = Math.max(0, now - planet.hitAt);
+  if (age >= ALIGN_FLASH_MS) {
+    planet.flash = 0;
+    planet.swell = 0;
+    return;
+  }
+  const rise = 150;
+  if (age < rise) {
+    const t = age / rise;
+    planet.flash = t * t * (3 - 2 * t);
+  } else {
+    planet.flash = 1 - easeInOut(clamp((age - rise) / (ALIGN_FLASH_MS - rise), 0, 1));
+  }
+  planet.swell = easeOutCubic(age / ALIGN_FLASH_MS);
+}
+
+function updatePlanetPositions(cx, cy, rings, geo) {
+  const list = [...state.planets.values()];
+  for (const planet of list) {
+    const rx = orbitRx(planet.orbitIndex, rings);
+    const point = ellipsePoint(cx, cy, rx, rx * geo.flatten, planet.angle);
+    planet.px = point.x;
+    planet.py = point.y;
+    const depth = (Math.sin(planet.angle) + 1) / 2;
+    planet.scale = 0.86 + 0.16 * depth;
+    planet.r = styleFor(planet.agent).size * planet.scale * geo.scale;
+  }
+  list.sort((a, b) => a.py - b.py);
+  state.ordered = list;
 }
 
 function parseOklch(value) {
@@ -2568,7 +2720,11 @@ function seededRandom(seed) {
   };
 }
 
-function drawMottle(g, c, R, base, rand, count) {
+function tileOffsets(wrapW) {
+  return wrapW ? [-wrapW, 0, wrapW] : [0];
+}
+
+function drawMottle(g, c, R, base, rand, count, wrapW) {
   for (let i = 0; i < count; i += 1) {
     const angle = rand() * TAU;
     const dist = Math.sqrt(rand()) * R * 0.86;
@@ -2578,39 +2734,50 @@ function drawMottle(g, c, R, base, rand, count) {
     const ry = rx * (0.55 + rand() * 0.55);
     const light = rand() > 0.48;
     const dl = light ? 0.06 + rand() * 0.08 : -0.09 - rand() * 0.1;
-    g.fillStyle = tint(base, dl, light ? 0.015 : 0.025, (rand() - 0.5) * 10, 0.48);
-    g.beginPath();
-    g.ellipse(x, y, rx, ry, rand() * Math.PI, 0, TAU);
-    g.fill();
+    const fill = tint(base, dl, light ? 0.015 : 0.025, (rand() - 0.5) * 10, 0.48);
+    const rotation = rand() * Math.PI;
+    g.fillStyle = fill;
+    for (const dx of tileOffsets(wrapW)) {
+      g.beginPath();
+      g.ellipse(x + dx, y, rx, ry, rotation, 0, TAU);
+      g.fill();
+    }
   }
 }
 
-function drawCraters(g, c, R, base, rand, count) {
+function drawCraters(g, c, R, base, rand, count, wrapW) {
   for (let i = 0; i < count; i += 1) {
     const angle = rand() * TAU;
     const dist = Math.sqrt(rand()) * R * 0.72;
     const x = c + Math.cos(angle) * dist;
     const y = c + Math.sin(angle) * dist;
     const cr = R * (0.06 + rand() * 0.12);
-    g.fillStyle = tint(base, 0.13, 0.02, 3, 0.68);
-    g.beginPath();
-    g.arc(x, y, cr, 0, TAU);
-    g.fill();
-    g.fillStyle = tint(base, -0.17, 0.015, -3, 0.78);
-    g.beginPath();
-    g.arc(x + cr * 0.13, y + cr * 0.14, cr * 0.72, 0, TAU);
-    g.fill();
-    g.strokeStyle = tint(base, 0.2, 0.025, 4, 0.45);
-    g.lineWidth = Math.max(0.7, cr * 0.13);
-    g.beginPath();
-    g.arc(x, y, cr * 0.88, Math.PI * 1.05, Math.PI * 1.72);
-    g.stroke();
+    const rim = tint(base, 0.13, 0.02, 3, 0.68);
+    const shadow = tint(base, -0.17, 0.015, -3, 0.78);
+    const highlight = tint(base, 0.2, 0.025, 4, 0.45);
+    for (const dx of tileOffsets(wrapW)) {
+      const px = x + dx;
+      g.fillStyle = rim;
+      g.beginPath();
+      g.arc(px, y, cr, 0, TAU);
+      g.fill();
+      g.fillStyle = shadow;
+      g.beginPath();
+      g.arc(px + cr * 0.13, y + cr * 0.14, cr * 0.72, 0, TAU);
+      g.fill();
+      g.strokeStyle = highlight;
+      g.lineWidth = Math.max(0.7, cr * 0.13);
+      g.beginPath();
+      g.arc(px, y, cr * 0.88, Math.PI * 1.05, Math.PI * 1.72);
+      g.stroke();
+    }
   }
 }
 
-function drawBandedTexture(g, c, R, base, rand, count, storm) {
+function drawBandedTexture(g, c, R, base, rand, count, storm, wrapW) {
   const span = R * 2.3;
   const top = c - R * 1.15;
+  const W = wrapW || 0;
   for (let i = 0; i < count; i += 1) {
     const y0 = top + (i / count) * span + (rand() - 0.5) * R * 0.08;
     const height = (span / count) * (0.86 + rand() * 0.35);
@@ -2620,14 +2787,32 @@ function drawBandedTexture(g, c, R, base, rand, count, storm) {
     const phase = rand() * TAU;
     g.fillStyle = tint(base, dl, 0.015, light ? 3 : -4, 1);
     g.beginPath();
-    g.moveTo(c - R - 2, y0);
-    for (let step = 0; step <= 8; step += 1) {
-      const x = c - R + (step / 8) * R * 2;
-      g.lineTo(x, y0 + Math.sin(step * 0.9 + phase) * wave);
-    }
-    for (let step = 8; step >= 0; step -= 1) {
-      const x = c - R + (step / 8) * R * 2;
-      g.lineTo(x, y0 + height + Math.sin(step * 0.8 + phase + 1.2) * wave);
+    if (W) {
+      const waves = 1 + (i % 2);
+      const x0 = -2;
+      const x1 = W + 2;
+      const steps = 16;
+      const waveY = (x, shift, extra) =>
+        y0 + shift + Math.sin(((x / W) * TAU * waves) + phase + extra) * wave;
+      g.moveTo(x0, waveY(x0, 0, 0));
+      for (let step = 1; step <= steps; step += 1) {
+        const x = x0 + ((x1 - x0) * step) / steps;
+        g.lineTo(x, waveY(x, 0, 0));
+      }
+      for (let step = steps; step >= 0; step -= 1) {
+        const x = x0 + ((x1 - x0) * step) / steps;
+        g.lineTo(x, waveY(x, height, 1.2));
+      }
+    } else {
+      g.moveTo(c - R - 2, y0);
+      for (let step = 0; step <= 8; step += 1) {
+        const x = c - R + (step / 8) * R * 2;
+        g.lineTo(x, y0 + Math.sin(step * 0.9 + phase) * wave);
+      }
+      for (let step = 8; step >= 0; step -= 1) {
+        const x = c - R + (step / 8) * R * 2;
+        g.lineTo(x, y0 + height + Math.sin(step * 0.8 + phase + 1.2) * wave);
+      }
     }
     g.closePath();
     g.fill();
@@ -2635,18 +2820,22 @@ function drawBandedTexture(g, c, R, base, rand, count, storm) {
   if (storm) {
     const sx = c + (rand() - 0.5) * R * 0.85;
     const sy = c + (rand() - 0.5) * R * 0.65;
-    g.fillStyle = tint(base, -0.14, 0.04, -6, 0.86);
-    g.beginPath();
-    g.ellipse(sx, sy, R * 0.22, R * 0.11, -0.2, 0, TAU);
-    g.fill();
-    g.fillStyle = tint(base, 0.12, 0.03, 4, 0.76);
-    g.beginPath();
-    g.ellipse(sx - R * 0.03, sy - R * 0.02, R * 0.11, R * 0.055, -0.2, 0, TAU);
-    g.fill();
+    const dark = tint(base, -0.14, 0.04, -6, 0.86);
+    const light = tint(base, 0.12, 0.03, 4, 0.76);
+    for (const dx of tileOffsets(W)) {
+      g.fillStyle = dark;
+      g.beginPath();
+      g.ellipse(sx + dx, sy, R * 0.22, R * 0.11, -0.2, 0, TAU);
+      g.fill();
+      g.fillStyle = light;
+      g.beginPath();
+      g.ellipse(sx + dx - R * 0.03, sy - R * 0.02, R * 0.11, R * 0.055, -0.2, 0, TAU);
+      g.fill();
+    }
   }
 }
 
-function drawIcyTexture(g, c, R, base, rand) {
+function drawIcyTexture(g, c, R, base, rand, wrapW) {
   g.fillStyle = tint(base, 0.16, 0.015, 8, 0.55);
   g.beginPath();
   g.ellipse(c, c - R * 0.78, R * 0.62, R * 0.26, 0, 0, TAU);
@@ -2654,6 +2843,7 @@ function drawIcyTexture(g, c, R, base, rand) {
   g.beginPath();
   g.ellipse(c, c + R * 0.8, R * 0.55, R * 0.22, 0, 0, TAU);
   g.fill();
+  g.lineCap = "round";
   for (let s = 0; s < 6; s += 1) {
     const sx = c + (rand() - 0.5) * R * 0.85;
     const sy = c + (rand() - 0.5) * R * 0.85;
@@ -2663,40 +2853,66 @@ function drawIcyTexture(g, c, R, base, rand) {
     const light = s % 2 === 0;
     g.strokeStyle = tint(base, light ? 0.15 : -0.15, light ? 0.025 : 0.02, light ? 7 : -8, light ? 0.58 : 0.52);
     g.lineWidth = R * (0.035 + rand() * 0.04);
-    g.lineCap = "round";
-    g.beginPath();
-    for (let i = 0; i <= 26; i += 1) {
-      const t = i / 26;
-      const angle = start + t * turns * TAU;
-      const radius = size * (1 - t * 0.74);
-      const x = sx + Math.cos(angle) * radius;
-      const y = sy + Math.sin(angle) * radius * 0.78;
-      if (i === 0) g.moveTo(x, y);
-      else g.lineTo(x, y);
+    for (const dx of tileOffsets(wrapW)) {
+      g.beginPath();
+      for (let i = 0; i <= 26; i += 1) {
+        const t = i / 26;
+        const angle = start + t * turns * TAU;
+        const radius = size * (1 - t * 0.74);
+        const x = sx + dx + Math.cos(angle) * radius;
+        const y = sy + Math.sin(angle) * radius * 0.78;
+        if (i === 0) g.moveTo(x, y);
+        else g.lineTo(x, y);
+      }
+      g.stroke();
     }
-    g.stroke();
   }
   g.strokeStyle = tint(base, 0.22, 0.02, 10, 0.35);
   g.lineWidth = R * 0.025;
   for (let s = 0; s < 3; s += 1) {
     const y = c + (rand() - 0.5) * R * 1.2;
+    const bend = (rand() - 0.5) * R * 0.5;
+    const drift = (rand() - 0.5) * R * 0.2;
     g.beginPath();
-    g.moveTo(c - R, y);
-    g.quadraticCurveTo(c, y + (rand() - 0.5) * R * 0.5, c + R, y + (rand() - 0.5) * R * 0.2);
+    if (wrapW) {
+      const W = wrapW;
+      const steps = 20;
+      for (let step = 0; step <= steps; step += 1) {
+        const x = -2 + ((W + 4) * step) / steps;
+        const py = y + Math.sin(((x / W) * TAU * (1 + (s % 2))) + bend) * R * 0.09;
+        if (step === 0) g.moveTo(x, py);
+        else g.lineTo(x, py);
+      }
+    } else {
+      g.moveTo(c - R, y);
+      g.quadraticCurveTo(c, y + bend, c + R, y + drift);
+    }
     g.stroke();
   }
 }
 
-function drawDustyTexture(g, c, R, base, rand) {
-  drawMottle(g, c, R, base, rand, 10);
+function drawDustyTexture(g, c, R, base, rand, wrapW) {
+  drawMottle(g, c, R, base, rand, 10, wrapW);
   g.lineCap = "round";
   for (let s = 0; s < 4; s += 1) {
     const y = c - R * 0.8 + s * R * 0.52 + (rand() - 0.5) * R * 0.15;
     g.strokeStyle = tint(base, 0.12, 0.02, 4, 0.3 + rand() * 0.12);
     g.lineWidth = R * (0.05 + rand() * 0.05);
     g.beginPath();
-    g.moveTo(c - R, y);
-    g.bezierCurveTo(c - R * 0.3, y - R * 0.18, c + R * 0.25, y + R * 0.2, c + R, y - R * 0.05);
+    if (wrapW) {
+      const W = wrapW;
+      const steps = 20;
+      const phase = s * 1.3;
+      for (let step = 0; step <= steps; step += 1) {
+        const x = -2 + ((W + 4) * step) / steps;
+        const py = y + Math.sin(((x / W) * TAU) + phase) * R * 0.1;
+        if (step === 0) g.moveTo(x, py);
+        else g.lineTo(x, py);
+      }
+    } else {
+      g.moveTo(c - R, y);
+      g.bezierCurveTo(c - R * 0.3, y - R * 0.18, c + R * 0.25, y + R * 0.2, c + R, y - R * 0.05);
+    }
     g.stroke();
   }
   for (let i = 0; i < 40; i += 1) {
@@ -2704,18 +2920,23 @@ function drawDustyTexture(g, c, R, base, rand) {
     const dist = Math.sqrt(rand()) * R * 0.85;
     const dot = R * (0.018 + rand() * 0.03);
     const light = rand() > 0.5;
-    g.fillStyle = tint(base, light ? 0.14 : -0.14, 0.02, 0, light ? 0.4 : 0.35);
-    g.beginPath();
-    g.arc(c + Math.cos(angle) * dist, c + Math.sin(angle) * dist, dot, 0, TAU);
-    g.fill();
+    const fill = tint(base, light ? 0.14 : -0.14, 0.02, 0, light ? 0.4 : 0.35);
+    const px = c + Math.cos(angle) * dist;
+    const py = c + Math.sin(angle) * dist;
+    g.fillStyle = fill;
+    for (const dx of tileOffsets(wrapW)) {
+      g.beginPath();
+      g.arc(px + dx, py, dot, 0, TAU);
+      g.fill();
+    }
   }
-  drawCraters(g, c, R, base, rand, 3);
+  drawCraters(g, c, R, base, rand, 3, wrapW);
 }
 
-function drawGenericTexture(g, c, R, base, rand) {
-  drawMottle(g, c, R, base, rand, 12);
-  if (rand() > 0.45) drawBandedTexture(g, c, R, base, rand, 6, rand() > 0.6);
-  drawCraters(g, c, R, base, rand, 3);
+function drawGenericTexture(g, c, R, base, rand, wrapW) {
+  drawMottle(g, c, R, base, rand, 12, wrapW);
+  if (rand() > 0.45) drawBandedTexture(g, c, R, base, rand, 6, rand() > 0.6, wrapW);
+  drawCraters(g, c, R, base, rand, 3, wrapW);
 }
 
 function drawPlanetRing(g, c, R, base, front) {
@@ -2770,49 +2991,77 @@ function planetTextureKind(agent) {
   return "generic";
 }
 
-function getPlanetTexture(agent, size, theme, colourCss) {
-  const deviceDiameter = Math.max(16, Math.round(size * 2 * orbitDpr));
-  const key = `${theme}|${agent}|${deviceDiameter}`;
+function getPlanetVisual(agent, theme, colourCss) {
+  const dpr = orbitDpr;
+  const key = `${theme}|${agent}|${colourCss}|${dpr}`;
   const cached = planetTextureCache.get(key);
   if (cached) return cached;
   const base = parseOklch(colourCss);
-  const dpr = orbitDpr;
-  const cssSize = size * 2 * PLANET_TEXTURE_PAD;
-  const px = Math.max(24, Math.round(cssSize * dpr));
-  const canvas = document.createElement("canvas");
-  canvas.width = px;
-  canvas.height = px;
-  const g = canvas.getContext("2d");
-  g.setTransform(px / cssSize, 0, 0, px / cssSize, 0, 0);
-  const c = cssSize / 2;
-  const R = size;
+  const R = styleFor(agent).size;
   const kind = planetTextureKind(agent);
   const seed = hashString(`${agent}|${theme}`);
+  const cssSize = R * 2;
+  const px = Math.max(24, Math.round(cssSize * dpr));
+
+  const tile = document.createElement("canvas");
+  tile.width = px;
+  tile.height = px;
+  const tg = tile.getContext("2d");
+  tg.setTransform(px / cssSize, 0, 0, px / cssSize, 0, 0);
+  const c = cssSize / 2;
   const rand = seededRandom(seed);
-  if (kind === "ringed") drawPlanetRing(g, c, R, base, false);
-  g.save();
-  g.beginPath();
-  g.arc(c, c, R, 0, TAU);
-  g.clip();
-  const fill = g.createRadialGradient(c - R * 0.3, c - R * 0.34, R * 0.1, c, c, R * 1.05);
+  if (kind === "gas") drawBandedTexture(tg, c, R, base, rand, 9, true, cssSize);
+  else if (kind === "ringed") drawBandedTexture(tg, c, R, base, rand, 7, false, cssSize);
+  else if (kind === "rocky") {
+    drawMottle(tg, c, R, base, rand, 9, cssSize);
+    drawCraters(tg, c, R, base, rand, 7, cssSize);
+  } else if (kind === "icy") drawIcyTexture(tg, c, R, base, rand, cssSize);
+  else if (kind === "dusty") drawDustyTexture(tg, c, R, base, rand, cssSize);
+  else drawGenericTexture(tg, c, R, base, rand, cssSize);
+
+  const baseCanvas = document.createElement("canvas");
+  baseCanvas.width = px;
+  baseCanvas.height = px;
+  const bg = baseCanvas.getContext("2d");
+  bg.setTransform(px / cssSize, 0, 0, px / cssSize, 0, 0);
+  bg.beginPath();
+  bg.arc(c, c, R, 0, TAU);
+  bg.clip();
+  const fill = bg.createRadialGradient(c - R * 0.3, c - R * 0.34, R * 0.1, c, c, R * 1.05);
   fill.addColorStop(0, tint(base, 0.09, 0.02, 0, 1));
   fill.addColorStop(0.62, tint(base, 0, 0, 0, 1));
   fill.addColorStop(1, tint(base, -0.12, 0.01, 0, 1));
-  g.fillStyle = fill;
-  g.fillRect(c - R, c - R, R * 2, R * 2);
-  if (kind === "gas") drawBandedTexture(g, c, R, base, rand, 9, true);
-  else if (kind === "ringed") drawBandedTexture(g, c, R, base, rand, 7, false);
-  else if (kind === "rocky") {
-    drawMottle(g, c, R, base, rand, 9);
-    drawCraters(g, c, R, base, rand, 7);
-  } else if (kind === "icy") drawIcyTexture(g, c, R, base, rand);
-  else if (kind === "dusty") drawDustyTexture(g, c, R, base, rand);
-  else drawGenericTexture(g, c, R, base, rand);
-  g.restore();
-  if (kind === "ringed") drawPlanetRing(g, c, R, base, true);
-  const texture = { canvas, pad: PLANET_TEXTURE_PAD };
-  planetTextureCache.set(key, texture);
-  return texture;
+  bg.fillStyle = fill;
+  bg.fillRect(c - R, c - R, R * 2, R * 2);
+
+  let ringBack = null;
+  let ringFront = null;
+  if (kind === "ringed") {
+    const cssSprite = R * 2 * PLANET_TEXTURE_PAD;
+    const spritePx = Math.max(32, Math.round(cssSprite * dpr));
+    ringBack = document.createElement("canvas");
+    ringBack.width = spritePx;
+    ringBack.height = spritePx;
+    const rb = ringBack.getContext("2d");
+    rb.setTransform(spritePx / cssSprite, 0, 0, spritePx / cssSprite, 0, 0);
+    drawPlanetRing(rb, cssSprite / 2, R, base, false);
+    ringFront = document.createElement("canvas");
+    ringFront.width = spritePx;
+    ringFront.height = spritePx;
+    const rf = ringFront.getContext("2d");
+    rf.setTransform(spritePx / cssSprite, 0, 0, spritePx / cssSprite, 0, 0);
+    drawPlanetRing(rf, cssSprite / 2, R, base, true);
+  }
+
+  const visual = {
+    tile,
+    base: baseCanvas,
+    ringBack,
+    ringFront,
+    pad: PLANET_TEXTURE_PAD,
+  };
+  planetTextureCache.set(key, visual);
+  return visual;
 }
 
 function getSunTexture(radius, theme) {
@@ -2822,73 +3071,77 @@ function getSunTexture(radius, theme) {
   const dpr = orbitDpr;
   const cssSize = radius * 2;
   const px = Math.max(32, Math.round(cssSize * dpr));
-  const canvas = document.createElement("canvas");
-  canvas.width = px;
-  canvas.height = px;
-  const g = canvas.getContext("2d");
-  g.setTransform(px / cssSize, 0, 0, px / cssSize, 0, 0);
-  const c = cssSize / 2;
-  const rand = seededRandom(0x5015 + (theme === "dark" ? 97 : 0) + px);
   const sunCol = parseOklch(pal.sun);
   const coreCol = parseOklch(pal.sunCore);
   const cellCount = Math.round(clamp(radius * radius * 0.34, 110, 260));
-  for (let i = 0; i < cellCount; i += 1) {
-    const x = rand() * cssSize;
-    const y = rand() * cssSize;
-    const cr = radius * (0.035 + rand() * 0.075);
-    const bright = rand() > 0.45;
-    const color = bright ? coreCol : sunCol;
-    const dl = bright ? (rand() - 0.5) * 0.05 : -0.14 - rand() * 0.06;
-    const dc = bright ? 0.02 : 0.04;
-    const dh = bright ? 2 : -10;
-    const alpha = bright ? 0.38 + rand() * 0.25 : 0.34 + rand() * 0.24;
-    const cell = g.createRadialGradient(x, y, 0, x, y, cr);
-    cell.addColorStop(0, tint(color, dl, dc, dh, alpha));
-    cell.addColorStop(0.65, tint(color, dl, dc, dh, alpha * 0.45));
-    cell.addColorStop(1, tint(color, dl, dc, dh, 0));
-    g.fillStyle = cell;
-    g.beginPath();
-    g.arc(x, y, cr, 0, TAU);
-    g.fill();
-  }
-  for (let i = 0; i < 5; i += 1) {
-    const angle = rand() * TAU;
-    const dist = Math.sqrt(rand()) * radius * 0.62;
-    const x = c + Math.cos(angle) * dist;
-    const y = c + Math.sin(angle) * dist;
-    const r = radius * (0.055 + rand() * 0.05);
-    const penumbra = g.createRadialGradient(x, y, r * 0.25, x, y, r * 1.75);
-    penumbra.addColorStop(0, tint(sunCol, -0.14, 0.05, -14, 0.55));
-    penumbra.addColorStop(1, tint(sunCol, -0.14, 0.05, -14, 0));
-    g.fillStyle = penumbra;
-    g.beginPath();
-    g.arc(x, y, r * 1.75, 0, TAU);
-    g.fill();
-    const umbra = g.createRadialGradient(x - r * 0.15, y - r * 0.15, 0, x, y, r);
-    umbra.addColorStop(0, tint(sunCol, -0.26, 0.06, -18, 0.85));
-    umbra.addColorStop(0.7, tint(sunCol, -0.2, 0.06, -16, 0.7));
-    umbra.addColorStop(1, tint(sunCol, -0.14, 0.05, -14, 0));
-    g.fillStyle = umbra;
-    g.beginPath();
-    g.arc(x, y, r, 0, TAU);
-    g.fill();
-  }
-  let pattern = null;
-  if (ctx && ctx.createPattern) {
-    pattern = ctx.createPattern(canvas, "repeat");
-    if (pattern && typeof pattern.setTransform === "function") {
-      try {
-        pattern.setTransform(new DOMMatrix([1 / dpr, 0, 0, 1 / dpr, 0, 0]));
-      } catch (error) {
+  const variants = [];
+  for (let variant = 0; variant < 2; variant += 1) {
+    const canvas = document.createElement("canvas");
+    canvas.width = px;
+    canvas.height = px;
+    const g = canvas.getContext("2d");
+    g.setTransform(px / cssSize, 0, 0, px / cssSize, 0, 0);
+    const c = cssSize / 2;
+    const rand = seededRandom(0x5015 + variant * 7919 + (theme === "dark" ? 97 : 0) + px);
+    for (let i = 0; i < cellCount; i += 1) {
+      const x = rand() * cssSize;
+      const y = rand() * cssSize;
+      const cr = radius * (0.035 + rand() * 0.075);
+      const bright = rand() > 0.45;
+      const color = bright ? coreCol : sunCol;
+      const dl = bright ? (rand() - 0.5) * 0.05 : -0.14 - rand() * 0.06;
+      const dc = bright ? 0.02 : 0.04;
+      const dh = bright ? 2 : -10;
+      const alpha = bright ? 0.38 + rand() * 0.25 : 0.34 + rand() * 0.24;
+      const cell = g.createRadialGradient(x, y, 0, x, y, cr);
+      cell.addColorStop(0, tint(color, dl, dc, dh, alpha));
+      cell.addColorStop(0.65, tint(color, dl, dc, dh, alpha * 0.45));
+      cell.addColorStop(1, tint(color, dl, dc, dh, 0));
+      g.fillStyle = cell;
+      g.beginPath();
+      g.arc(x, y, cr, 0, TAU);
+      g.fill();
+    }
+    for (let i = 0; i < 5; i += 1) {
+      const angle = rand() * TAU;
+      const dist = Math.sqrt(rand()) * radius * 0.62;
+      const x = c + Math.cos(angle) * dist;
+      const y = c + Math.sin(angle) * dist;
+      const r = radius * (0.055 + rand() * 0.05);
+      const penumbra = g.createRadialGradient(x, y, r * 0.25, x, y, r * 1.75);
+      penumbra.addColorStop(0, tint(sunCol, -0.14, 0.05, -14, 0.55));
+      penumbra.addColorStop(1, tint(sunCol, -0.14, 0.05, -14, 0));
+      g.fillStyle = penumbra;
+      g.beginPath();
+      g.arc(x, y, r * 1.75, 0, TAU);
+      g.fill();
+      const umbra = g.createRadialGradient(x - r * 0.15, y - r * 0.15, 0, x, y, r);
+      umbra.addColorStop(0, tint(sunCol, -0.26, 0.06, -18, 0.85));
+      umbra.addColorStop(0.7, tint(sunCol, -0.2, 0.06, -16, 0.7));
+      umbra.addColorStop(1, tint(sunCol, -0.14, 0.05, -14, 0));
+      g.fillStyle = umbra;
+      g.beginPath();
+      g.arc(x, y, r, 0, TAU);
+      g.fill();
+    }
+    let pattern = null;
+    if (ctx && ctx.createPattern) {
+      pattern = ctx.createPattern(canvas, "repeat");
+      if (pattern && typeof pattern.setTransform === "function") {
         try {
-          pattern.setTransform({ a: 1 / dpr, b: 0, c: 0, d: 1 / dpr, e: 0, f: 0 });
-        } catch (ignored) {
-          /* older pattern API: the tile is still clipped to the disc */
+          pattern.setTransform(new DOMMatrix([1 / dpr, 0, 0, 1 / dpr, 0, 0]));
+        } catch (error) {
+          try {
+            pattern.setTransform({ a: 1 / dpr, b: 0, c: 0, d: 1 / dpr, e: 0, f: 0 });
+          } catch (ignored) {
+            /* older pattern API: the tile is still clipped to the disc */
+          }
         }
       }
     }
+    variants.push({ canvas, pattern });
   }
-  const texture = { canvas, pattern };
+  const texture = { variants };
   sunTextureCache.set(key, texture);
   return texture;
 }
@@ -2918,10 +3171,18 @@ function crispCoord(value, widthCss) {
   return (Math.round(device - offset) + offset) / orbitDpr;
 }
 
-/* Render on demand: without ambient motion only the working planets and the
-   completion alignment need a frame loop, so an idle console draws once. */
+let orbitVisible = true;
+
+function stopOrbitLoop() {
+  if (rafId !== null) cancelAnimationFrame(rafId);
+  rafId = null;
+  lastFrame = 0;
+}
+
+/* Reduced motion draws once per change; otherwise the loop runs while the
+   orbit band is visible and the tab is in the foreground. */
 function requestFrame() {
-  if (rafId !== null || document.hidden) return;
+  if (rafId !== null || document.hidden || !orbitVisible) return;
   rafId = requestAnimationFrame(frame);
 }
 
@@ -2931,7 +3192,7 @@ function frame(now) {
   lastFrame = now;
   const moving = updateScene(now, dt);
   drawScene(now);
-  if (moving && !document.hidden) {
+  if (moving && !reduceMotion && !document.hidden && orbitVisible) {
     requestFrame();
   } else {
     lastFrame = 0;
@@ -3053,97 +3314,240 @@ function chooseAlignAngle() {
   return bestAngle;
 }
 
-function updateScene(now, dt) {
+function updateScene(now, dtMs) {
   if (!orbitBox.w || !orbitBox.h) return false;
   const geo = orbitGeometry();
   const cx = geo.cx;
   const cy = geo.cy;
-  const alignAngle = state.alignAngle || 0;
-  let working = false;
+  const rings = geo.rings;
+  const dt = clamp(dtMs, 0, 64) / 1000;
 
-  if (state.alignPhase === "travel") {
-    const t = clamp((now - state.alignStart) / ALIGN_TRAVEL_MS, 0, 1);
-    const eased = easeInOut(t);
-    for (const planet of state.planets.values()) {
-      const from = planet.alignFrom == null ? planet.angle : planet.alignFrom;
-      const delta = planet.alignDelta || 0;
-      planet.angle = from + delta * eased;
+  if (reduceMotion) {
+    state.flares = [];
+    if (state.alignPhase === "gather" || state.alignPhase === "sweep" || state.alignPhase === "fade") {
+      for (const planet of state.planets.values()) {
+        planet.angle = state.alignAngle || 0;
+        planet.alignGlow = 1;
+        planet.flash = 0;
+        planet.swell = 0;
+        planet.hit = false;
+        planet.hitAt = 0;
+        planet.orbitSpeed = 0;
+        planet.gatherVel = 0;
+        planet.spinFactor = 0;
+        planet.spinVel = 0;
+      }
+      state.alignPhase = "static";
+      state.alignStart = 0;
+      renderOrbitLegend();
+    }
+    if (state.alignPhase === "static") {
+      for (const planet of state.planets.values()) {
+        planet.angle = state.alignAngle || 0;
+        planet.alignGlow = 1;
+        planet.flash = 0;
+        planet.swell = 0;
+      }
+    } else {
+      for (const planet of state.planets.values()) {
+        planet.flash = 0;
+        planet.swell = 0;
+      }
+    }
+    updatePlanetPositions(cx, cy, rings, geo);
+    return false;
+  }
+
+  if (state.flares.length) {
+    state.flares = state.flares.filter((flare) => {
+      const age = now - flare.start;
+      return age >= 0 && age < SUN_FLARE_MS;
+    });
+  }
+
+  const phase = state.alignPhase;
+  const spinTarget = phase === "gather" || phase === "sweep" || phase === "static" ? 0 : 1;
+  for (const planet of state.planets.values()) {
+    const step = springStep(planet.spinFactor, planet.spinVel, spinTarget, SPIN_SPRING_OMEGA, dt);
+    planet.spinFactor = step.x;
+    planet.spinVel = step.v;
+    if (Math.abs(spinTarget - planet.spinFactor) < 0.0006 &&
+        Math.abs(planet.spinVel) < 0.003) {
+      planet.spinFactor = spinTarget;
+      planet.spinVel = 0;
+    }
+    planet.spin = (planet.spin + spinSpeedFor(planet.agent) * planet.spinFactor * dt) % TAU;
+  }
+
+  const planets = [...state.planets.values()];
+
+  if (phase === "gather") {
+    let allSettled = planets.length > 0;
+    for (const planet of planets) {
+      planet.orbitSpeed = 0;
       planet.alignGlow = 0;
+      planet.flash = 0;
+      planet.swell = 0;
+      const elapsed = now - state.alignStart - (planet.alignDelay || 0);
+      if (elapsed <= 0) {
+        planet.angle = planet.alignFrom;
+        allSettled = false;
+        continue;
+      }
+      const activeDt = Math.min(dt, elapsed / 1000);
+      if (!planet.gatherActive) {
+        planet.gatherActive = true;
+        planet.gatherVel = 0;
+      }
+      if (!planet.gatherSettled) {
+        const step = springStep(
+          planet.angle,
+          planet.gatherVel,
+          planet.alignTarget,
+          ALIGN_SPRING_OMEGA,
+          activeDt
+        );
+        planet.angle = step.x;
+        planet.gatherVel = step.v;
+        if (Math.abs(planet.angle - planet.alignTarget) < 0.006 &&
+            Math.abs(planet.gatherVel) < 0.02) {
+          planet.angle = planet.alignTarget;
+          planet.gatherVel = 0;
+          planet.gatherSettled = true;
+        }
+      }
+      if (!planet.gatherSettled) allSettled = false;
+    }
+    if (allSettled) {
+      for (const planet of planets) {
+        planet.angle = state.alignAngle;
+        planet.orbitSpeed = 0;
+        planet.hit = false;
+        planet.hitAt = 0;
+        planet.flash = 0;
+        planet.swell = 0;
+      }
+      state.alignPhase = "sweep";
+      state.alignStart = now;
+      state.alignLastFlared = false;
+      const outer = planets.length
+        ? planets.slice().sort((a, b) => (b.orbitIndex - a.orbitIndex) || (b.step - a.step))[0]
+        : null;
+      spawnFlare(outer, now);
+    }
+  } else if (phase === "sweep") {
+    const alignAngle = state.alignAngle || 0;
+    let maxDist = 0;
+    let farthest = null;
+    const entries = [];
+    for (const planet of planets) {
+      planet.angle = alignAngle;
+      planet.orbitSpeed = 0;
+      planet.alignGlow = 0;
+      const rx = orbitRx(planet.orbitIndex, rings);
+      const point = ellipsePoint(cx, cy, rx, rx * geo.flatten, alignAngle);
+      const dist = Math.hypot(point.x - cx, point.y - cy);
+      entries.push({ planet, dist });
+      if (!farthest || dist > maxDist) {
+        maxDist = dist;
+        farthest = planet;
+      }
+    }
+    const extension = Math.min(26, maxDist * 0.14);
+    const beamMax = maxDist + extension || 1;
+    const t = clamp((now - state.alignStart) / ALIGN_SWEEP_MS, 0, 1);
+    const frontDist = easeInOut(t) * beamMax;
+    for (const entry of entries) {
+      const planet = entry.planet;
+      if (!planet.hit && frontDist >= entry.dist) {
+        planet.hit = true;
+        planet.hitAt = now;
+        if (planet === farthest && !state.alignLastFlared) {
+          state.alignLastFlared = true;
+          spawnFlare(farthest, now);
+        }
+      }
+      updatePlanetFlash(planet, now);
     }
     if (t >= 1) {
-      for (const planet of state.planets.values()) planet.angle = alignAngle;
-      state.alignPhase = "glow";
+      if (!state.alignLastFlared) {
+        state.alignLastFlared = true;
+        spawnFlare(farthest, now);
+      }
+      for (const entry of entries) {
+        if (!entry.planet.hit) {
+          entry.planet.hit = true;
+          entry.planet.hitAt = now;
+          updatePlanetFlash(entry.planet, now);
+        }
+      }
+      state.alignPhase = "fade";
       state.alignStart = now;
     }
-  } else if (state.alignPhase === "glow") {
-    const elapsed = now - state.alignStart;
-    for (const planet of state.planets.values()) planet.angle = alignAngle;
-    const litOrder = [...state.planets.values()].sort(
-      (a, b) => (a.orbitIndex - b.orbitIndex) || (a.step - b.step)
-    );
-    const count = litOrder.length;
-    const stagger = count > 1 ? Math.min(300, 1150 / (count - 1)) : 0;
-    const fadeOut = clamp((ALIGN_GLOW_MS - elapsed) / 260, 0, 1);
-    litOrder.forEach((planet, index) => {
-      const lit = easeInOut(clamp((elapsed - index * stagger) / 420, 0, 1));
-      planet.alignGlow = lit * fadeOut;
-    });
-    if (elapsed >= ALIGN_GLOW_MS) {
+  } else if (phase === "fade") {
+    const alignAngle = state.alignAngle || 0;
+    for (const planet of planets) {
+      planet.angle = alignAngle;
+      planet.orbitSpeed = 0;
+      planet.alignGlow = 0;
+      updatePlanetFlash(planet, now);
+    }
+    if (now - state.alignStart >= ALIGN_FADE_MS) {
       state.alignPhase = null;
       state.alignStart = 0;
-      for (const planet of state.planets.values()) {
+      state.driftRampStart = now;
+      for (const planet of planets) {
+        planet.angle = alignAngle;
         planet.alignGlow = 0;
-        planet.alignFrom = 0;
-        planet.alignDelta = 0;
+        planet.flash = 0;
+        planet.swell = 0;
+        planet.hit = false;
+        planet.hitAt = 0;
+        planet.orbitSpeed = 0;
+        planet.gatherVel = 0;
       }
+      renderOrbitLegend();
     }
-  } else if (state.alignPhase === "static") {
-    for (const planet of state.planets.values()) {
+  } else if (phase === "static") {
+    const alignAngle = state.alignAngle || 0;
+    for (const planet of planets) {
       planet.angle = alignAngle;
+      planet.orbitSpeed = 0;
       planet.alignGlow = 1;
+      planet.flash = 0;
+      planet.swell = 0;
     }
   } else {
-    for (const planet of state.planets.values()) {
-      if (planet.alignGlow) planet.alignGlow = 0;
-      if (planet.working) {
-        working = true;
-        if (!reduceMotion) planet.angle += dt * 0.00016;
-      }
+    const driftMul = driftFactor(now);
+    const speedBlend = 1 - Math.exp(-dt / SPEED_SMOOTH_TAU);
+    for (const planet of planets) {
+      planet.alignGlow = 0;
+      planet.flash = 0;
+      planet.swell = 0;
+      const rx = orbitRx(planet.orbitIndex, rings);
+      const idleSpeed = idleAngularSpeed(rx, rings, geo) * driftMul;
+      const target = planet.working ? WORK_ANGLE_SPEED : idleSpeed;
+      planet.orbitSpeed += (target - planet.orbitSpeed) * speedBlend;
+      planet.angle = (planet.angle + planet.orbitSpeed * dt) % TAU;
+      if (planet.angle < 0) planet.angle += TAU;
     }
   }
 
-  const rings = geo.rings;
-  const list = [...state.planets.values()];
-  for (const planet of list) {
-    const rx = orbitRx(planet.orbitIndex, rings);
-    const point = ellipsePoint(cx, cy, rx, rx * geo.flatten, planet.angle);
-    planet.px = point.x;
-    planet.py = point.y;
-    // A planet further down the screen is nearer the viewer: a little larger.
-    const depth = (Math.sin(planet.angle) + 1) / 2;
-    planet.scale = 0.86 + 0.16 * depth;
-    planet.r = styleFor(planet.agent).size * planet.scale * geo.scale;
-  }
-
-  list.sort((a, b) => a.py - b.py);
-  state.ordered = list;
-  const liveShimmer = runIsLive() && !reduceMotion;
-  const activeAlign = state.alignPhase === "travel" || state.alignPhase === "glow";
-  return (!reduceMotion && working) || (activeAlign && !reduceMotion) || liveShimmer;
+  updatePlanetPositions(cx, cy, rings, geo);
+  return true;
 }
 
 function alignmentProgress(now) {
-  if (state.alignPhase === "static") return { ray: 1, flare: 1 };
-  if (state.alignPhase === "glow") {
-    const elapsed = now - state.alignStart;
-    const fadeIn = easeInOut(clamp(elapsed / 340, 0, 1));
-    const fadeOut = clamp((ALIGN_GLOW_MS - elapsed) / 260, 0, 1);
-    return {
-      ray: fadeIn * fadeOut,
-      flare: easeInOut(clamp(elapsed / 420, 0, 1)) * fadeOut,
-    };
+  if (state.alignPhase === "static") return { ray: 1, flare: 1, front: 1 };
+  if (state.alignPhase === "sweep") {
+    const t = clamp((now - state.alignStart) / ALIGN_SWEEP_MS, 0, 1);
+    return { ray: 1, flare: 0, front: easeInOut(t) };
   }
-  return { ray: 0, flare: 0 };
+  if (state.alignPhase === "fade") {
+    const t = clamp((now - state.alignStart) / ALIGN_FADE_MS, 0, 1);
+    return { ray: 1 - easeInOut(t), flare: 0, front: 1 };
+  }
+  return { ray: 0, flare: 0, front: 0 };
 }
 
 function drawScene(now) {
@@ -3156,8 +3560,10 @@ function drawScene(now) {
   const cy = geo.cy;
   const rings = geo.rings;
   const align = alignmentProgress(now);
+  const activeFlares = reduceMotion ? 0 : activeFlareBoost(now);
+  const flare = Math.min(1.8, align.flare + activeFlares);
 
-  drawSunCorona(cx, cy, now, align.flare);
+  drawSunCorona(cx, cy, now, flare);
 
   const ringCx = crispCoord(cx, 1);
   const ringCy = crispCoord(cy, 1);
@@ -3178,16 +3584,20 @@ function drawScene(now) {
     ctx.stroke();
   }
 
-  if (align.ray > 0.001) drawAlignmentRay(cx, cy, rings, align.ray);
+  if (align.ray > 0.001 && align.front > 0.001) {
+    drawAlignmentRay(cx, cy, rings, align.ray, align.front);
+  }
 
   for (const planet of state.ordered) {
     if (planet.py < cy - 2) drawPlanet(planet, cx, cy, rings);
   }
-  drawSun(cx, cy, now, align.flare);
+  drawSun(cx, cy, now, flare);
+  drawSunFlares(cx, cy, now);
   for (const planet of state.ordered) {
     if (planet.py >= cy - 2) drawPlanet(planet, cx, cy, rings);
   }
-  const hideLabels = state.alignPhase === "travel" || state.alignPhase === "glow";
+  const hideLabels = state.alignPhase === "gather" || state.alignPhase === "sweep" ||
+    state.alignPhase === "fade";
   if (!isTerminalState(state.sun) && !hideLabels) drawPlanetLabels(cx, cy);
 }
 
@@ -3208,8 +3618,9 @@ function drawTrail(planet, cx, cy, rx, ry, size, colour) {
   ctx.globalAlpha = 1;
 }
 
-function drawAlignmentRay(cx, cy, rings, alpha) {
-  if (alpha <= 0.001 || !state.planets.size) return;
+function drawAlignmentRay(cx, cy, rings, alpha, front) {
+  const f = clamp(front == null ? 1 : front, 0, 1);
+  if (alpha <= 0.001 || f <= 0.001 || !state.planets.size) return;
   let maxIndex = 0;
   for (const planet of state.planets.values()) {
     maxIndex = Math.max(maxIndex, planet.orbitIndex);
@@ -3223,8 +3634,10 @@ function drawAlignmentRay(cx, cy, rings, alpha) {
   const ux = dx / length;
   const uy = dy / length;
   const extension = Math.min(26, length * 0.14);
-  const ex = end.x + ux * extension;
-  const ey = end.y + uy * extension;
+  const fullX = end.x + ux * extension;
+  const fullY = end.y + uy * extension;
+  const ex = cx + (fullX - cx) * f;
+  const ey = cy + (fullY - cy) * f;
   const dark = ORBIT_THEME === "dark";
   const sunCol = parseOklch(pal.sun);
   const coreCol = parseOklch(pal.sunCore);
@@ -3256,13 +3669,27 @@ function drawAlignmentRay(cx, cy, rings, alpha) {
   ctx.lineTo(ex, ey);
   ctx.stroke();
   ctx.restore();
+  if (f < 0.999) {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const tipR = Math.max(6, sunRadius() * 0.6);
+    const tipGrad = ctx.createRadialGradient(ex, ey, 0, ex, ey, tipR);
+    tipGrad.addColorStop(0, tint(coreCol, 0.03, 0.01, 0, alpha * 0.85));
+    tipGrad.addColorStop(1, tint(sunCol, 0, 0, 0, 0));
+    ctx.fillStyle = tipGrad;
+    ctx.beginPath();
+    ctx.arc(ex, ey, tipR, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+  }
 }
 
-function drawPlanetGlow(px, py, size, base, lit, theme) {
+function drawPlanetGlow(px, py, size, base, lit, theme, swell) {
   if (lit <= 0.002) return;
   const dark = theme === "dark";
   const geo = orbitGeometry();
-  const outer = size * 2.7;
+  const growth = swell || 0;
+  const outer = size * (2.7 + growth * 0.7);
   const strength = dark ? 0.7 : 0.45;
   ctx.save();
   const glow = ctx.createRadialGradient(px, py, size * 0.7, px, py, outer);
@@ -3280,7 +3707,7 @@ function drawPlanetGlow(px, py, size, base, lit, theme) {
   ctx.strokeStyle = tint(base, 0.2, 0.05, 2, 1);
   ctx.lineWidth = glowLineWidth(geo.scale);
   ctx.beginPath();
-  ctx.arc(px, py, size + (5 + lit * 4) * geo.scale, 0, TAU);
+  ctx.arc(px, py, size + (5 + lit * 4 + growth * 8) * geo.scale, 0, TAU);
   ctx.stroke();
   ctx.restore();
 }
@@ -3298,19 +3725,44 @@ function drawPlanet(planet, cx, cy, rings) {
   if (planet.working && !reduceMotion) drawTrail(planet, cx, cy, rx, ry, size, colour);
 
   ctx.globalAlpha = baseAlpha;
-  const lit = clamp(planet.alignGlow || 0, 0, 1) * baseAlpha;
-  if (lit > 0.002) drawPlanetGlow(planet.px, planet.py, size, base, lit, theme);
+  const alignLit = clamp(planet.alignGlow || 0, 0, 1);
+  const flashLit = reduceMotion ? 0 : clamp(planet.flash || 0, 0, 1);
+  const swell = reduceMotion ? 0 : clamp(planet.swell || 0, 0, 1);
+  const lit = Math.max(alignLit, flashLit) * baseAlpha;
+  if (lit > 0.002) drawPlanetGlow(planet.px, planet.py, size, base, lit, theme, swell);
 
-  const texture = getPlanetTexture(planet.agent, size, theme, colour);
-  const spriteSize = size * texture.pad * 2;
-  ctx.globalAlpha = baseAlpha;
-  ctx.drawImage(
-    texture.canvas,
-    planet.px - spriteSize / 2,
-    planet.py - spriteSize / 2,
-    spriteSize,
-    spriteSize
-  );
+  const visual = getPlanetVisual(planet.agent, theme, colour);
+  const ringSize = size * visual.pad * 2;
+  if (visual.ringBack) {
+    ctx.drawImage(
+      visual.ringBack,
+      planet.px - ringSize / 2,
+      planet.py - ringSize / 2,
+      ringSize,
+      ringSize
+    );
+  }
+  const offset = ((planet.spin / TAU) % 1 + 1) % 1;
+  const tileSize = size * 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(planet.px, planet.py, size, 0, TAU);
+  ctx.clip();
+  ctx.drawImage(visual.base, planet.px - size, planet.py - size, tileSize, tileSize);
+  const tileX = planet.px - size - offset * tileSize;
+  ctx.drawImage(visual.tile, tileX, planet.py - size, tileSize, tileSize);
+  ctx.drawImage(visual.tile, tileX + tileSize, planet.py - size, tileSize, tileSize);
+  ctx.restore();
+  if (visual.ringFront) {
+    ctx.globalAlpha = baseAlpha;
+    ctx.drawImage(
+      visual.ringFront,
+      planet.px - ringSize / 2,
+      planet.py - ringSize / 2,
+      ringSize,
+      ringSize
+    );
+  }
 
   // Terminator: the lit hemisphere faces the Sun, the night side falls dark.
   let dx = cx - planet.px;
@@ -3347,6 +3799,20 @@ function drawPlanet(planet, cx, cy, rings) {
   litGlow.addColorStop(1, tint(base, 0, 0, 0, 0));
   ctx.fillStyle = litGlow;
   ctx.fillRect(planet.px - size, planet.py - size, size * 2, size * 2);
+  if (flashLit > 0.002) {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const brighten = ctx.createRadialGradient(
+      planet.px, planet.py, 0,
+      planet.px, planet.py, size * 1.08
+    );
+    brighten.addColorStop(0, tint(base, 0.16, 0.04, 4, 0.5 * flashLit));
+    brighten.addColorStop(0.7, tint(base, 0.08, 0.02, 0, 0.26 * flashLit));
+    brighten.addColorStop(1, tint(base, 0, 0, 0, 0));
+    ctx.fillStyle = brighten;
+    ctx.fillRect(planet.px - size, planet.py - size, size * 2, size * 2);
+    ctx.restore();
+  }
   ctx.restore();
 
   // Soft rim, brighter on the Sun-facing edge.
@@ -3432,16 +3898,25 @@ function drawPlanetLabels(cx, cy) {
   const mainFont = `500 11px ${UI_FONT}`;
   const attemptFont = `400 10px ${MONO_FONT}`;
   const placed = [];
-  const aligned = state.alignPhase === "glow" || state.alignPhase === "static";
+  const aligned = state.alignPhase === "sweep" || state.alignPhase === "fade" ||
+    state.alignPhase === "static";
   for (const planet of state.ordered) {
     const size = planet.r || styleFor(planet.agent).size * geo.scale;
     const main = `${String(planet.step).padStart(2, "0")} ${planet.agent} · ${planetStateWord(planet)}`;
     const attempt = planet.attempts > 1 ? `attempt ${planet.attempts}` : "";
-    ctx.font = mainFont;
-    let width = ctx.measureText(main).width;
-    if (attempt) {
-      ctx.font = attemptFont;
-      width = Math.max(width, ctx.measureText(attempt).width);
+    const fontStatus = document.fonts ? document.fonts.status : "";
+    const metricKey = `${main}|${attempt}|${orbitDpr}|${fontStatus}`;
+    let width;
+    if (planet.labelMetric && planet.labelMetric.key === metricKey) {
+      width = planet.labelMetric.width;
+    } else {
+      ctx.font = mainFont;
+      width = ctx.measureText(main).width;
+      if (attempt) {
+        ctx.font = attemptFont;
+        width = Math.max(width, ctx.measureText(attempt).width);
+      }
+      planet.labelMetric = { key: metricKey, width };
     }
     const boxW = Math.ceil(width) + 8;
     const boxH = attempt ? 28 : 16;
@@ -3516,14 +3991,19 @@ function drawPlanetLabel(planet, rect, main, attempt, mainFont, attemptFont) {
 
 function drawSunCorona(cx, cy, now, flare) {
   const dark = ORBIT_THEME === "dark";
-  const live = runIsLive() && !reduceMotion;
-  const breath = live ? Math.sin(now * 0.0017) : 0;
-  const scale = live ? 1 + breath * 0.035 : 1;
+  let scale = 1;
+  let alphaMod = 1;
+  if (!reduceMotion) {
+    const fast = (now * TAU) / SUN_BREATH_FAST_MS;
+    const slow = (now * TAU) / SUN_BREATH_SLOW_MS;
+    scale = 1 + Math.sin(fast) * 0.04 + Math.sin(slow + 1.3) * 0.022;
+    alphaMod = 1 + Math.sin(fast + 0.8) * 0.11 + Math.sin(slow + 2.2) * 0.07;
+  }
   const R = sunRadius();
   const outer = R * 3.2 * scale * (1 + flare * 0.06);
   const sunCol = parseOklch(pal.sun);
   const coreCol = parseOklch(pal.sunCore);
-  const base = dark ? 0.42 : 0.2;
+  const base = (dark ? 0.42 : 0.2) * alphaMod;
   const boost = 1 + flare * 0.65;
   ctx.save();
   const halo = ctx.createRadialGradient(cx, cy, R * 0.82, cx, cy, outer);
@@ -3550,8 +4030,8 @@ function drawSunCorona(cx, cy, now, flare) {
 function drawSun(cx, cy, now, flare) {
   const theme = ORBIT_THEME;
   const dark = theme === "dark";
-  const live = runIsLive() && !reduceMotion;
-  const spin = live ? now * 0.000045 : 0;
+  const animate = !reduceMotion;
+  const spin = animate ? now * 0.000045 : 0;
   const R = sunRadius();
   const sunCol = parseOklch(pal.sun);
   const coreCol = parseOklch(pal.sunCore);
@@ -3573,13 +4053,19 @@ function drawSun(cx, cy, now, flare) {
   ctx.fillStyle = disc;
   ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
   const texture = getSunTexture(R, theme);
-  if (texture.pattern) {
+  const variants = texture.variants || [];
+  const mix = animate ? 0.5 - 0.5 * Math.cos((now * TAU) / SUN_BOIL_MS) : 0;
+  for (let variant = 0; variant < variants.length; variant += 1) {
+    const weight = variant === 0 ? 1 - mix : mix;
+    if (weight <= 0.001) continue;
+    const pattern = variants[variant].pattern;
+    if (!pattern) continue;
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(spin);
     ctx.translate(-R, -R);
-    ctx.globalAlpha = 0.88;
-    ctx.fillStyle = texture.pattern;
+    ctx.globalAlpha = 0.88 * weight;
+    ctx.fillStyle = pattern;
     ctx.fillRect(0, 0, R * 2, R * 2);
     ctx.restore();
   }
@@ -3598,6 +4084,51 @@ function drawSun(cx, cy, now, flare) {
   ctx.arc(cx, cy, Math.max(1, R - 0.6), 0, TAU);
   ctx.stroke();
   ctx.restore();
+}
+
+function drawSunFlares(cx, cy, now) {
+  if (reduceMotion || !state.flares.length) return;
+  const R = sunRadius();
+  const sunCol = parseOklch(pal.sun);
+  const coreCol = parseOklch(pal.sunCore);
+  for (const flare of state.flares) {
+    const age = now - flare.start;
+    if (age < 0 || age >= SUN_FLARE_MS) continue;
+    const t = age / SUN_FLARE_MS;
+    const env = Math.sin(Math.PI * t);
+    if (env <= 0.001) continue;
+    const target = flare.target;
+    if (!target) continue;
+    const dx = target.px - cx;
+    const dy = target.py - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1) continue;
+    const dir = Math.atan2(dy, dx);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(dir);
+    ctx.globalCompositeOperation = "lighter";
+    ctx.lineCap = "round";
+    ctx.strokeStyle = tint(coreCol, 0.03, 0.01, 0, 0.85 * env);
+    ctx.lineWidth = Math.max(1.2, R * 0.09 * (0.6 + 0.4 * env));
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 1.015, -0.26, 0.26);
+    ctx.stroke();
+    const len = R * (0.62 + 0.48 * env);
+    const half = R * 0.18 * (0.5 + 0.5 * env);
+    const grad = ctx.createLinearGradient(R, 0, R + len, 0);
+    grad.addColorStop(0, tint(coreCol, 0.03, 0.01, 2, 0.95 * env));
+    grad.addColorStop(0.5, tint(sunCol, 0.04, 0.02, 2, 0.6 * env));
+    grad.addColorStop(1, tint(sunCol, 0, 0, 0, 0));
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(R * 0.94, -half);
+    ctx.quadraticCurveTo(R + len * 0.5, -half * 0.5, R + len, 0);
+    ctx.quadraticCurveTo(R + len * 0.5, half * 0.5, R * 0.94, half);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
 }
 
 function planetAt(event) {
@@ -3745,13 +4276,8 @@ document.addEventListener("keydown", (event) => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) {
-    if (rafId !== null) cancelAnimationFrame(rafId);
-    rafId = null;
-    lastFrame = 0;
-  } else {
-    requestFrame();
-  }
+  if (document.hidden) stopOrbitLoop();
+  else requestFrame();
 });
 
 darkQuery.addEventListener("change", () => {
@@ -3761,18 +4287,45 @@ darkQuery.addEventListener("change", () => {
 motionQuery.addEventListener("change", () => {
   reduceMotion = motionQuery.matches;
   if (reduceMotion) {
-    if (state.alignPhase === "travel" || state.alignPhase === "glow") {
-      for (const planet of state.planets.values()) {
+    state.flares = [];
+    const activeAlign = state.alignPhase === "gather" || state.alignPhase === "sweep" ||
+      state.alignPhase === "fade";
+    for (const planet of state.planets.values()) {
+      planet.spinFactor = 0;
+      planet.spinVel = 0;
+      planet.orbitSpeed = 0;
+      planet.flash = 0;
+      planet.swell = 0;
+      if (activeAlign || state.alignPhase === "static") {
         planet.angle = state.alignAngle || 0;
         planet.alignGlow = 1;
+        planet.hit = false;
+        planet.hitAt = 0;
+        planet.gatherVel = 0;
+      } else {
+        planet.alignGlow = 0;
       }
+    }
+    if (activeAlign) {
       state.alignPhase = "static";
       state.alignStart = 0;
+      state.alignLastFlared = false;
+      renderOrbitLegend();
     }
+    stopOrbitLoop();
   } else if (state.alignPhase === "static") {
     state.alignPhase = null;
     state.alignStart = 0;
-    for (const planet of state.planets.values()) planet.alignGlow = 0;
+    state.driftRampStart = performance.now();
+    for (const planet of state.planets.values()) {
+      planet.alignGlow = 0;
+      planet.flash = 0;
+      planet.swell = 0;
+      planet.orbitSpeed = 0;
+      planet.spinFactor = 0;
+      planet.spinVel = 0;
+    }
+    renderOrbitLegend();
   }
   requestFrame();
 });
@@ -3787,6 +4340,16 @@ window.addEventListener("resize", sizeOrbit);
 if (window.ResizeObserver) {
   const orbitObserver = new ResizeObserver(() => sizeOrbit());
   orbitObserver.observe(canvas);
+}
+
+if (window.IntersectionObserver) {
+  const bandObserver = new IntersectionObserver((entries) => {
+    const entry = entries[entries.length - 1];
+    orbitVisible = entry.isIntersecting;
+    if (orbitVisible) requestFrame();
+    else stopOrbitLoop();
+  });
+  bandObserver.observe(orbitBand);
 }
 
 if (document.fonts && document.fonts.ready) {
