@@ -11,12 +11,9 @@ Terms Sol-O's code, prompts and UI rely on. One line each; the code is authorita
 - **Agent** — the unit the planner names: one `agents/<name>.md` prompt plus exactly one output model (`step_schema`/`validate_step_output` in `src/schemas.rs`). `sun` is an agent but not a runnable one.
 - **Step** — one position in a run's plan: an agent call, or a code-only system step. "Planet" is the UI and prose word for a step; code identifiers use `agent` (`StepResult`, `PlannedStep`), while comments and test prose say planet freely.
 - **System step** — a step the Sun always appends after the LLM plan (`SYSTEM_STEPS`: `logger`, then `notifier`). The planner never sees or chooses it.
-- **Planet row** — one row of the planet roster, one per step: step number, agent, role, status, and progress. System and revision steps get their own rows, so a revised plan can show the same agent twice under different steps.
-- **Stage** — the canvas surface between the rails, where the Sun sits at the centre with a planet per step on the orbit rings and the alignment marks completion; its text equivalent is the planet roster, which lists the same steps.
-- **Run state** — the lifecycle label shown by the status pill and the Sun: idle, planning, running, waiting for approval, complete, partial, needs clarification, rejected, failed. An approval decision (approved or rejected) is a separate detail, not a run state.
+- **Step label** — the name and state under one planet, one per step; it is a button that opens step details. System and revision steps get their own, so a revised plan can show the same agent twice.
+- **Stage** — the pixel-art sky at the top of the console, with the Sun on the left and a planet per step. A finished planet moves into line with the Sun; the step labels are its text equivalent.
+- **Run state** — the lifecycle label shown in the header and the runs list: idle, planning, running, waiting for approval, complete, partial, needs clarification, rejected, failed. An approval decision (approved or rejected) is a separate detail, not a run state.
 - **Service** — the `sol-o` binary: `serve` exposes the HTTP API, SSE stream and UI; the other subcommands are the operator CLI. One process, one SQLite file.
 - **Reference implementation** — the frozen Python tree (`app/`, `tools/`, their tests) kept after ADR 0002. It reads as documentation; no new features land there.
-- **Surface texture** — the detail inside a planet's disc; excludes the halo, the ring band and the label.
-- **Ring band** — the ring drawn around one planet; distinct from the orbit ring the planet travels on.
-- **Orbit ring** — the dashed path a planet travels along; distinct from the ring band around the planet itself.
-- **Photosphere** — the Sun's disc; the Sun's counterpart of a planet's surface texture.
+- **Orbit ring** — the dotted path a planet waits on before it moves into line.

@@ -6,9 +6,9 @@
 
 Automates customer inquiries: **researcher → writer → checker → logger → notifier** (Tavily search, SQLite audit log, Telegram delivery).
 
-![Sol-O console in dark theme showing a completed run, with the task bar on top, the runs list on the left, and a run header reading State Complete, Elapsed, and Steps 5/5](docs/images/web-ui.webp)
+![Sol-O console in dark theme showing a completed run: a pixel-art Sun, five planets in line on a beam of light, and the finished reply below](docs/images/web-ui.webp)
 
-*A completed run in dark theme: the task bar sits on top, the runs list is on the left, and the run header shows State Complete, Elapsed, and Steps 5/5. In the orbit band a beam of light sweeps from the glowing Sun through five textured planets lined up on their own rings, each flashing, with Steps and Activity below.*
+*A completed run in dark theme: all five planets are in line with the Sun. Runs are on the left, the reply is in the middle, and the activity log is on the right.*
 
 What the console is for and how it should read is in [PRODUCT.md](PRODUCT.md); its tokens, type, layout and motion are in [DESIGN.md](DESIGN.md). Terms are in [GLOSSARY.md](GLOSSARY.md).
 
@@ -30,7 +30,7 @@ cargo run -- serve        # http://127.0.0.1:8000/ (--host and --port override)
 ```
 
 ## Live UI
-Open `http://127.0.0.1:8000/` while the API runs: a canvas solar system shows planets appearing, working, and finishing from real backend events over SSE (`GET /stream`). The command dock queues `POST /orchestrate`; the replay list reads `GET /runs/{id}/events` and can be paused, resumed, and played at 2x, with options labelled in local time. A planet roster on the right gives every step its own row with status and step progress, and the activity feed streams the same events with their recorded timestamps. When a run ends, the planets align and the result opens in the left rail with the final draft, clarification, failure or rejection (click the status pill to reopen it); below 1180px the result is a full-screen sheet that opens after the alignment on a completed run. Click a planet or a roster row for that step's role, task, duration and raw output; pending actions open a blocking approval gate that only a live run can decide. Below 1180px the roster and feed fold into one tabbed sheet. `web/index.html` is self-contained with no build step; its only external request is one Google Fonts stylesheet, with a system fallback.
+Open `http://127.0.0.1:8000/` while the API runs. Type a task, and planets move into line with the Sun as each step finishes, from real backend events over SSE (`GET /stream`). Click a planet for its task, time, tools and output. Select a stored run to read its result, or replay its events with pause and 2x speed. A pending action opens a blocking approval dialog that only a live run can decide. `web/index.html` is self-contained with no build step; its only external request is one Google Fonts stylesheet, with a system fallback.
 
 ## Planet tools
 Planets may ask the Sun to run a tool before answering: they return `{"tool_requests": [{"tool": ..., "args": {...}}]}`, the Sun executes it, records it in `tool_calls`, and feeds the result back for at most `MAX_TOOL_TURNS` tool turns per step (default 3). Every result keeps `tool`, `ok` and a `truncated` flag: an oversized result is trimmed to the result budget (a string is clipped, a list drops its trailing items and clips the last, a dict clips its longest text field) and is never replaced by a placeholder, while a requested `limit` is clamped into 1..`MAX_RESULT_ITEMS` before the tool runs.
