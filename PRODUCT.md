@@ -6,7 +6,7 @@
 
 Sol-O turns a task into a live multi-agent run. A Sun plans the work; planets, one per step including the logger and notifier system steps, research, write, check, log, and notify; and when the run requires approval, it stops at a blocking gate before anything is sent. The browser console is where that run is started, watched, inspected, and decided.
 
-The console is one page: a top task bar for the task input, Run, example tasks, and the theme switch; a runs list on the left from `GET /runs?limit=25`; and the selected run detail on the right. The detail holds the run header, a tilted orbit band, steps and activity side by side, and the result inline below them. Step details expand inline in the steps list, and a live approval gate is the only modal. Light and dark themes follow the system setting by default, with a System / Light / Dark toggle saved in localStorage. There is no hero, no "how it works", and no footer. Below 900px the runs list becomes a drawer and the detail stacks.
+The console is one page. A pixel-art sky on top holds the task field, the run title and state, the Sun, and one planet per step. Below it are the runs list from `GET /runs?limit=25`, the selected run, and the activity log. The start screen offers three example tasks. The theme follows the system until the theme button is used, and the choice is saved in localStorage. Below 900px the planets form a vertical row, runs move into a drawer, and activity is not shown.
 
 ## Users
 
@@ -18,19 +18,19 @@ They work in bright offices and dim rooms, looking at one screen, with the run a
 
 ## Product purpose
 
-Make a multi-agent run legible while it is happening and trustworthy when it stops. The solar system is the model, not decoration: the Sun plans, planets are steps on tilted orbits, working planets travel with soft trails, and the alignment marks completion. The console should make the run's state, plan, activity, and outcome readable without opening developer tools, and it should keep working when the run is replayed from stored events.
+Make a multi-agent run legible while it is happening and trustworthy when it stops. The solar system is the model, not decoration: the Sun plans, planets are steps, finished planets move into line, and a beam of light shows how far the run has come. The console should make the run's state, plan, activity and outcome readable without developer tools, and it should show the same story when a stored run is opened or replayed.
 
 ## Brand
 
-Cool graphite and Night window: the light theme is a cool grey page with dark text, the dark theme is low-chroma cool graphite around hue 268, and the orbit band stays a dark night panel in both themes through band-scoped variables. Friendly but precise. Karla carries reading and controls, IBM Plex Mono carries timestamps, step numbers, and raw output, and the palette is defined in OKLCH: cool neutrals, an amber accent, a golden Sun, and one colour per agent. Both themes are first-class; neither is pure black or white. The Sun, the orchestrator, is a glowing textured disc with granulation, sunspots, limb darkening, a glowing corona, and a live shimmer. The solar system stays the model, not decoration: an orrery on a workbench, calm to read and exact when the run moves.
+Pixel art in a blue night sky, with a plain reading area below. Jersey 15 carries titles and run states; Atkinson Hyperlegible Next carries everything else. Sun yellow marks the main action and the working step, and each agent has one colour. Both themes are first-class and share the same sky. The look is defined in the Figma file "Sol-O console redesign" and described in `DESIGN.md`.
 
 ## Tone
 
-Direct and factual. Name the state, the step, and the outcome. Run states are written as words (`waiting for approval`, not `awaiting_approval`), and an approval decision is never glued onto a run state. No marketing voice inside the console, no exclamation marks, no anthropomorphic chatter. Empty states say what will appear ("The plan appears here as soon as the Sun plans the run."), not why the product is great.
+Direct, plain and short. Name the state, the step and the outcome in full sentences ("The checker asked for one fix, so the writer tried again."). When something fails, say what to do next. No marketing voice, no exclamation marks. Never say a message was sent when it was a dry run or when the events do not show it.
 
 ## Anti-references
 
-- Glassmorphic space dashboards: blurred panels, neon navy, floating cards, decorative glow. The Sun's corona and the completion alignment glow are purposeful, not decorative.
+- Glassmorphic space dashboards: blurred panels, neon, floating cards, decorative glow.
 - Hero-first SaaS landing pages inside the tool: a headline, a subheadline, feature cards, and the product somewhere below.
 - Identical card grids and nested cards.
 - Gradient text, side-stripe borders, and the big-number hero-metric template.
@@ -39,9 +39,9 @@ Direct and factual. Name the state, the step, and the outcome. Run states are wr
 
 ## Principles
 
-1. **The run is the page.** The top task bar, the runs list, and the selected run detail are the whole console; marketing copy does not appear at any width. The live run sits on top of the runs list, and selecting a past run replays it in the same detail view with Pause and a 1x / 2x speed control in the header. The detail reads in order: header, orbit band, steps and activity, inline result, with step details expanding in place.
-2. **One state, one vocabulary.** The header state, the runs rows, the orbit caption, and the result State use the same human-readable labels (`Idle`, `Running`, `Waiting for approval`, `Complete`, `Failed`, and so on), never raw keys such as `awaiting_approval`. Step rows use one set of words: `Idle`, `Called`, `Working`, `Done`, `Failed`. An approval decision is never joined onto a run state.
-3. **Approval is explicit and the only modal.** The live gate is centred over the console, marked `aria-modal`, and states "Nothing has been sent. Approving sends the stored message once. Rejecting ends this action." Focus stays on `Reject` and `Approve and send`, and Escape and outside clicks never decide or dismiss it. A replayed gate is an inline read only section with no scrim and no buttons. No other dialog appears in the console.
-4. **Planets are steps.** The orbit band draws one planet per planned, system, or revision step, matching the Steps list row for row, so a checker revision can show the same agent twice under different step numbers. A failed step is marked on the planet and retries show an attempt label. The canvas is hidden from assistive technology; the Steps list is the keyboard and screen-reader equivalent and opens step details inline.
-5. **Readable first.** Body and result text are 14px, raw output is 12px mono, and controls are reachable by keyboard with a visible focus outline. Below 900px primary controls and the task input reach 44px touch targets. The canvas pauses in hidden tabs and respects `prefers-reduced-motion`, and both themes follow the system by default with a System / Light / Dark switch saved in localStorage.
-6. **One file, no build.** The UI stays a single static document with vanilla JavaScript, one canvas, Karla and IBM Plex Mono loaded through one Google Fonts stylesheet with system fallbacks, and no npm, bundler, or other external request.
+1. **The run is the page.** The sky, the runs list, the selected run and the activity log are the whole console. Selecting a stored run opens its result; Replay run plays its events again with Pause and a 1x / 2x speed control.
+2. **One state, one vocabulary.** The header and the runs list use the same labels (`Running`, `Waiting for approval`, `Complete`, `Partly done`, `Needs your input`, `Rejected`, `Failed`), never raw keys such as `awaiting_approval`. An approval decision is never joined onto a run state.
+3. **Approval is explicit and the only modal.** The live gate sits over the console, is marked `aria-modal`, and states "Nothing has been sent. Approving sends the stored message once. Rejecting ends this action." Focus stays on `Reject` and `Approve and send`, and Escape and outside clicks never decide or dismiss it. A replayed gate is read-only text with no scrim and no buttons. No other dialog appears in the console.
+4. **Planets are steps.** The stage draws one planet per planned, system or revision step, so a revision can show the same agent twice. The canvas is hidden from assistive technology; the labels under the planets are buttons that open step details.
+5. **Readable first.** Body text is 16px and result text is 18px. Controls are at least 44px high and reachable by keyboard with a visible focus outline. The canvas rests when nothing moves and respects `prefers-reduced-motion`.
+6. **One file, no build.** The UI stays a single static document with vanilla JavaScript and one canvas. Its only external request is one Google Fonts stylesheet, with system fallbacks.
